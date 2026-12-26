@@ -34,6 +34,7 @@
 - [The Req/Resp domain](#the-reqresp-domain)
   - [Messages](#messages)
     - [BeaconBlocksByRange v2](#beaconblocksbyrange-v2)
+      - [Modified backfill requirement](#modified-backfill-requirement)
     - [BeaconBlocksByRoot v2](#beaconblocksbyroot-v2)
     - [BeaconBlocksByHead v1](#beaconblocksbyhead-v1)
     - [ExecutionPayloadEnvelopesByRange v1](#executionpayloadenvelopesbyrange-v1)
@@ -1660,6 +1661,25 @@ block type.
 | `GLOAS_FORK_VERSION`     | `gloas.SignedBeaconBlock`     |
 | `HEZE_FORK_VERSION`      | `heze.SignedBeaconBlock`      |
 | `IZAR_FORK_VERSION`      | `izar.SignedBeaconBlock`      |
+
+##### Modified backfill requirement
+
+*[Modified in Izar:EIP8530]*
+
+*Note*: This replaces the requirement in the note on backfilling blocks from a
+weak subjectivity checkpoint in
+[BeaconBlocksByRange v1](../phase0/p2p-interface.md#beaconblocksbyrange-v1). The
+blocks before the fork are signed with BLS keys, which the state no longer
+holds.
+
+To safely backfill blocks to the weak subjectivity state, a node MUST validate
+both (1) that the blocks form a valid chain up to the most recent block
+referenced in the weak subjectivity state and (2) the proposer signatures of
+blocks at or after `IZAR_FORK_EPOCH`. The node is not required to validate the
+proposer signatures of blocks before `IZAR_FORK_EPOCH`, and MAY validate them if
+it knows the BLS public keys of their proposers. It stores and serves these
+blocks as received. The most recent block referenced in the weak subjectivity
+state is trusted with that state.
 
 #### BeaconBlocksByRoot v2
 
