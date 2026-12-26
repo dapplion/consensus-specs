@@ -668,16 +668,24 @@ class FCRTest:
 
         transition_to(self.spec, state, slot)
 
-        attester_slashing = get_valid_attester_slashing_by_indices(
-            self.spec, state, sorted(slashing_indices), slot=slot, signed_1=True, signed_2=True
-        )
+        # From Izar an attester slashing names one validator
+        if is_post_izar(self.spec):
+            index_groups = [[index] for index in sorted(slashing_indices)]
+        else:
+            index_groups = [sorted(slashing_indices)]
 
-        for artefact in add_attester_slashing(
-            self.spec, self.store, attester_slashing, self.test_steps
-        ):
-            self.blockchain_artefacts.append(artefact)
+        attester_slashings = []
+        for indices in index_groups:
+            attester_slashing = get_valid_attester_slashing_by_indices(
+                self.spec, state, indices, slot=slot, signed_1=True, signed_2=True
+            )
+            for artefact in add_attester_slashing(
+                self.spec, self.store, attester_slashing, self.test_steps
+            ):
+                self.blockchain_artefacts.append(artefact)
+            attester_slashings.append(attester_slashing)
 
-        return attester_slashing
+        return attester_slashings if is_post_izar(self.spec) else attester_slashings[0]
 
     def compute_score_and_threshold(self, block_root) -> (int, int):
         balance_source = self.spec.get_current_balance_source(self.fcr_store)

@@ -6,6 +6,7 @@ from eth_consensus_specs.test.helpers.attestations import (
     state_transition_with_full_block,
 )
 from eth_consensus_specs.test.helpers.attester_slashings import (
+    get_attester_slashing_participants,
     get_valid_attester_slashing_by_indices,
     upgrade_attester_slashing_to_new_spec,
 )
@@ -532,9 +533,7 @@ def run_transition_with_operation(
             ]
             assert slashed_proposer.slashed
         elif operation_type == OperationType.ATTESTER_SLASHING:
-            indices = set(attester_slashing.attestation_1.attesting_indices).intersection(
-                attester_slashing.attestation_2.attesting_indices
-            )
+            indices = set(get_attester_slashing_participants(target_spec, attester_slashing))
             assert selected_validator_index in indices
             assert len(indices) > 0
             for validator_index in indices:

@@ -1,15 +1,81 @@
 from eth_consensus_specs.test.helpers.attestations import (
     build_attestation_data,
+    get_attestation_signature,
     get_valid_attestation,
     sign_attestation,
     sign_indexed_attestation,
 )
 from eth_consensus_specs.test.helpers.forks import is_post_electra, is_post_gloas, is_post_izar
+from eth_consensus_specs.test.helpers.keys import privkeys
+
+
+def sign_attester_slashing(spec, state, attester_slashing, signed_1=True, signed_2=True):
+    """
+    Sign the votes of an Izar ``attester_slashing`` with the key of its
+    validator.
+    """
+    privkey = privkeys[attester_slashing.validator_index]
+    if signed_1:
+        attester_slashing.signature_1 = get_attestation_signature(
+            spec, state, attester_slashing.data_1, privkey
+        )
+    if signed_2:
+        attester_slashing.signature_2 = get_attestation_signature(
+            spec, state, attester_slashing.data_2, privkey
+        )
+
+
+def get_izar_attester_slashing(
+    spec, state, validator_index, data_1, signed_1=False, signed_2=False
+):
+    """
+    Return the Izar attester slashing of ``validator_index`` for a double vote
+    with ``data_1`` and the same data with another target root.
+    """
+    data_2 = data_1.copy()
+    data_2.target.root = b"\x01" * 32
+    attester_slashing = spec.AttesterSlashing(
+        validator_index=validator_index, data_1=data_1, data_2=data_2
+    )
+    sign_attester_slashing(spec, state, attester_slashing, signed_1=signed_1, signed_2=signed_2)
+    return attester_slashing
+
+
+def get_attester_slashings_from_indexed_attestations(spec, indexed_1, indexed_2):
+    """
+    Return the attester slashings of the validators in both signed indexed
+    attestations: one for all of them, or from Izar one for each.
+    """
+    if not is_post_izar(spec):
+        return [spec.AttesterSlashing(attestation_1=indexed_1, attestation_2=indexed_2)]
+    signatures_1 = dict(zip(indexed_1.attesting_indices, indexed_1.signature, strict=True))
+    signatures_2 = dict(zip(indexed_2.attesting_indices, indexed_2.signature, strict=True))
+    return [
+        spec.AttesterSlashing(
+            validator_index=index,
+            data_1=indexed_1.data,
+            signature_1=signatures_1[index],
+            data_2=indexed_2.data,
+            signature_2=signatures_2[index],
+        )
+        for index in sorted(set(signatures_1).intersection(signatures_2))
+    ]
 
 
 def get_valid_attester_slashing(
     spec, state, slot=None, signed_1=False, signed_2=False, filter_participant_set=None
 ):
+    if is_post_izar(spec):
+        # From Izar an attester slashing names one validator: the attestation's
+        # first participant
+        attestation = get_valid_attestation(
+            spec, state, slot=slot, filter_participant_set=filter_participant_set
+        )
+        validator_index = min(spec.get_attesting_indices(state, attestation))
+        return get_izar_attester_slashing(
+            spec, state, validator_index, attestation.data, signed_1=signed_1, signed_2=signed_2
+        )
+
     attestation_1 = get_valid_attestation(
         spec, state, slot=slot, signed=signed_1, filter_participant_set=filter_participant_set
     )
@@ -35,23 +101,17 @@ def get_valid_attester_slashing_by_indices(
     assert indices_1 == sorted(indices_1)
     assert indices_2 == sorted(indices_2)
 
-    if (
-        is_post_izar(spec)
-        and slot is not None
-        and spec.compute_epoch_at_slot(slot) < spec.get_previous_epoch(state)
-    ):
-        # From Izar a slashing reads no committee, and the state holds no
-        # attesting set to draw one from before the previous epoch, so the
-        # attestations are built from their data alone
-        data_1 = build_attestation_data(spec, state, slot, 0)
-        data_2 = data_1.copy()
-        data_2.target.root = b"\x01" * 32
-        attester_slashing = spec.AttesterSlashing(
-            attestation_1=spec.IndexedAttestation(data=data_1),
-            attestation_2=spec.IndexedAttestation(data=data_2),
+    if is_post_izar(spec):
+        # From Izar an attester slashing names one validator and reads no
+        # committee, so its votes are built from their data alone
+        assert indices_1 == indices_2
+        assert len(indices_1) == 1
+        data_1 = build_attestation_data(spec, state, state.slot if slot is None else slot, 0)
+        return get_izar_attester_slashing(
+            spec, state, indices_1[0], data_1, signed_1=signed_1, signed_2=signed_2
         )
-    else:
-        attester_slashing = get_valid_attester_slashing(spec, state, slot=slot)
+
+    attester_slashing = get_valid_attester_slashing(spec, state, slot=slot)
 
     attester_slashing.attestation_1.attesting_indices = spec.AttestingIndices(data=indices_1)
     attester_slashing.attestation_2.attesting_indices = spec.AttestingIndices(data=indices_2)
@@ -71,11 +131,24 @@ def get_indexed_attestation_participants(spec, indexed_att):
     return list(indexed_att.attesting_indices)
 
 
+def get_attester_slashing_participants(spec, attester_slashing):
+    """
+    Return the indices that ``attester_slashing`` slashes if it is valid.
+    """
+    if is_post_izar(spec):
+        return [attester_slashing.validator_index]
+    return get_indexed_attestation_participants(spec, attester_slashing.attestation_1)
+
+
 def get_attestation_1_data(spec, att_slashing):
+    if is_post_izar(spec):
+        return att_slashing.data_1
     return att_slashing.attestation_1.data
 
 
 def get_attestation_2_data(spec, att_slashing):
+    if is_post_izar(spec):
+        return att_slashing.data_2
     return att_slashing.attestation_2.data
 
 

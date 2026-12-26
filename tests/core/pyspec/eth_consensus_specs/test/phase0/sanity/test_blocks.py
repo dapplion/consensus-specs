@@ -16,7 +16,7 @@ from eth_consensus_specs.test.context import (
 )
 from eth_consensus_specs.test.helpers.attestations import get_valid_attestation
 from eth_consensus_specs.test.helpers.attester_slashings import (
-    get_indexed_attestation_participants,
+    get_attester_slashing_participants,
     get_max_attester_slashings,
     get_valid_attester_slashing,
     get_valid_attester_slashing_by_indices,
@@ -611,7 +611,7 @@ def test_attester_slashing(spec, state):
     pre_state = state.copy()
 
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=True, signed_2=True)
-    slashed_indices = get_indexed_attestation_participants(spec, attester_slashing.attestation_1)
+    slashed_indices = get_attester_slashing_participants(spec, attester_slashing)
 
     assert not any(state.validators[i].slashed for i in slashed_indices)
 
@@ -641,7 +641,7 @@ def test_invalid_duplicate_attester_slashing_same_block(spec, state):
 
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=True, signed_2=True)
     attester_slashings = [attester_slashing, attester_slashing.copy()]
-    slashed_indices = get_indexed_attestation_participants(spec, attester_slashing.attestation_1)
+    slashed_indices = get_attester_slashing_participants(spec, attester_slashing)
 
     assert not any(state.validators[i].slashed for i in slashed_indices)
 
@@ -659,7 +659,7 @@ def test_invalid_duplicate_attester_slashing_same_block(spec, state):
     yield "post", None
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 def test_multiple_attester_slashings_no_overlap(spec, state):
     if get_max_attester_slashings(spec) < 2:
@@ -707,7 +707,7 @@ def test_multiple_attester_slashings_no_overlap(spec, state):
     check_attester_slashing_effect(spec, pre_state, state, full_indices)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 def test_multiple_attester_slashings_partial_overlap(spec, state):
     if get_max_attester_slashings(spec) < 2:
@@ -783,7 +783,7 @@ def test_invalid_proposer_and_attester_slashings_same_validator(spec, state):
     yield "post", None
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 def test_proposer_and_attester_slashings_partial_overlap(spec, state):
     """

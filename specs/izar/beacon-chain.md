@@ -34,6 +34,7 @@
 - [Containers](#containers)
   - [Modified containers](#modified-containers)
     - [`Attestation`](#attestation)
+    - [`AttesterSlashing`](#attesterslashing)
     - [`BeaconBlockBody`](#beaconblockbody)
     - [`BeaconState`](#beaconstate)
     - [`Builder`](#builder)
@@ -71,6 +72,7 @@
     - [New `compute_deposit_vrf_root`](#new-compute_deposit_vrf_root)
   - [Predicates](#predicates)
     - [Modified `is_valid_indexed_attestation`](#modified-is_valid_indexed_attestation)
+    - [New `is_valid_attester_slashing_signatures`](#new-is_valid_attester_slashing_signatures)
     - [Modified `is_fully_withdrawable_validator`](#modified-is_fully_withdrawable_validator)
     - [Modified `is_partially_withdrawable_validator`](#modified-is_partially_withdrawable_validator)
     - [New `is_legacy_pubkey`](#new-is_legacy_pubkey)
@@ -119,6 +121,7 @@
     - [Operations](#operations)
       - [Modified `process_operations`](#modified-process_operations)
       - [Modified `process_proposer_slashing`](#modified-process_proposer_slashing)
+      - [Modified `process_attester_slashing`](#modified-process_attester_slashing)
       - [Attestations](#attestations)
         - [Modified `process_attestation`](#modified-process_attestation)
       - [Deposit requests](#deposit-requests)
@@ -439,13 +442,12 @@ still sum to `WEIGHT_DENOMINATOR`.
 | -------------------------------------------- | ------------------------- |
 | `MAX_ATTESTATIONS_IZAR`                      | `Uint64(2**4)` (= 16)     |
 | `MAX_ATTESTATION_SIGNATURES_PER_BLOCK`       | `Uint64(2**10)` (= 1,024) |
-| `MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK` | `Uint64(2**7)` (= 128)    |
 | `MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK` | `Uint64(2**7)` (= 128)    |
 | `MAX_ATTESTER_SLASHINGS_IZAR`                | `Uint64(2**6)` (= 64)     |
 
 *Note*: `MAX_ATTESTATION_SIGNATURES_PER_BLOCK` counts the signatures of
 attestations and attester slashings, and attester slashings take at most
-`MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK` of them. It must be at least
+`2 * MAX_ATTESTER_SLASHINGS_IZAR` of them. It must be at least
 `2 * (CORE_SIZE + ORBIT_SIZE) // SLOTS_PER_EPOCH` more than that, so that a
 block can include two slots of attestations beside its attester slashings.
 
@@ -454,10 +456,6 @@ orbit validators in the attestations of a block, so that after missed slots the
 rest is left to the core, whose votes count toward justification. It is the same
 multiple of the orbit's signatures in a slot, `ORBIT_SIZE // SLOTS_PER_EPOCH`,
 as `MAX_ATTESTATION_SIGNATURES_PER_BLOCK` is of all signatures in a slot.
-
-*Note*: `MAX_ATTESTER_SLASHINGS_IZAR` was raised to allow a block to fill
-`MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK` with attester slashings of one
-validator each, which carry two signatures.
 
 ## Configs
 
@@ -513,6 +511,43 @@ class Attestation(ProgressiveContainer):
 -    signature: BLSSignature
 +    signature: XMSSSignatures
      committee_bits: CommitteeBits
+```
+
+</details>
+
+#### `AttesterSlashing`
+
+*[Modified in Izar:EIP8530:EIP8558]*
+
+*Note*: An attester slashing names one validator and carries its two conflicting
+votes, each with its XMSS signature, so that its size is fixed.
+
+```python
+class AttesterSlashing(Container):
+    # [Modified in Izar:EIP8530:EIP8558]
+    validator_index: ValidatorIndex
+    # [Modified in Izar:EIP8530:EIP8558]
+    data_1: AttestationData
+    # [Modified in Izar:EIP8530:EIP8558]
+    signature_1: XMSSSignature
+    # [Modified in Izar:EIP8530:EIP8558]
+    data_2: AttestationData
+    # [Modified in Izar:EIP8530:EIP8558]
+    signature_2: XMSSSignature
+```
+
+<details>
+<summary>Diff from Electra</summary>
+
+```diff
+ class AttesterSlashing(Container):
+-    attestation_1: IndexedAttestation
+-    attestation_2: IndexedAttestation
++    validator_index: ValidatorIndex
++    data_1: AttestationData
++    signature_1: XMSSSignature
++    data_2: AttestationData
++    signature_2: XMSSSignature
 ```
 
 </details>
@@ -1509,6 +1544,31 @@ def is_valid_indexed_attestation(
 
 </details>
 
+#### New `is_valid_attester_slashing_signatures`
+
+*[New in Izar:EIP8530:EIP8558]*
+
+```python
+def is_valid_attester_slashing_signatures(
+    state: BeaconState,
+    attester_slashing: AttesterSlashing,
+) -> bool:
+    """
+    Check that both votes of ``attester_slashing`` carry a valid signature of
+    its validator.
+    """
+    pubkey = state.validators[attester_slashing.validator_index].pubkey
+    for data, signature in (
+        (attester_slashing.data_1, attester_slashing.signature_1),
+        (attester_slashing.data_2, attester_slashing.signature_2),
+    ):
+        domain = get_domain(state, DOMAIN_BEACON_ATTESTER, data.target.epoch)
+        signing_root = compute_signing_root(data, domain)
+        if not xmss_verify(pubkey, signing_root, signature):
+            return False
+    return True
+```
+
 #### Modified `is_fully_withdrawable_validator`
 
 *[Modified in Izar]*
@@ -2022,15 +2082,9 @@ def get_attestation_signature_count(body: BeaconBlockBody) -> Uint64:
 def get_attester_slashing_signature_count(body: BeaconBlockBody) -> Uint64:
     """
     Return the number of signatures that the attester slashings of ``body``
-    carry, in both indexed attestations of each.
+    carry, two for each.
     """
-    return Uint64(
-        sum(
-            len(attester_slashing.attestation_1.attesting_indices)
-            + len(attester_slashing.attestation_2.attesting_indices)
-            for attester_slashing in body.attester_slashings
-        )
-    )
+    return Uint64(2 * len(body.attester_slashings))
 ```
 
 #### New `get_orbit_attestation_signature_count`
@@ -2060,14 +2114,10 @@ with this function.
 ```python
 def has_valid_signature_counts(body: BeaconBlockBody) -> bool:
     """
-    Check that ``body`` carries no more attestation signatures, and no more
-    attester slashing signatures, than a block can.
+    Check that ``body`` carries no more attestation signatures than a block
+    can.
     """
-    return (
-        get_attestation_signature_count(body) <= MAX_ATTESTATION_SIGNATURES_PER_BLOCK
-        and get_attester_slashing_signature_count(body)
-        <= MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
-    )
+    return get_attestation_signature_count(body) <= MAX_ATTESTATION_SIGNATURES_PER_BLOCK
 ```
 
 #### New `get_attester_base_reward`
@@ -3189,6 +3239,46 @@ def process_proposer_slashing(state: BeaconState, proposer_slashing: ProposerSla
 +        assert xmss_verify(proposer.pubkey, signing_root, signed_header.signature)
 
      slash_validator(state, header_1.proposer_index)
+```
+
+</details>
+
+##### Modified `process_attester_slashing`
+
+*[Modified in Izar:EIP8530:EIP8558]*
+
+```python
+def process_attester_slashing(state: BeaconState, attester_slashing: AttesterSlashing) -> None:
+    assert is_slashable_attestation_data(attester_slashing.data_1, attester_slashing.data_2)
+    assert is_valid_attester_slashing_signatures(state, attester_slashing)
+    validator = state.validators[attester_slashing.validator_index]
+    assert is_slashable_validator(validator, get_current_epoch(state))
+    slash_validator(state, attester_slashing.validator_index)
+```
+
+<details>
+<summary>Diff from Phase0</summary>
+
+```diff
+ def process_attester_slashing(state: BeaconState, attester_slashing: AttesterSlashing) -> None:
+-    attestation_1 = attester_slashing.attestation_1
+-    attestation_2 = attester_slashing.attestation_2
+-    assert is_slashable_attestation_data(attestation_1.data, attestation_2.data)
+-    assert is_valid_indexed_attestation(state, attestation_1)
+-    assert is_valid_indexed_attestation(state, attestation_2)
+-
+-    slashed_any = False
+-    indices = set(attestation_1.attesting_indices).intersection(attestation_2.attesting_indices)
+-    for index in sorted(indices):
+-        if is_slashable_validator(state.validators[index], get_current_epoch(state)):
+-            slash_validator(state, index)
+-            slashed_any = True
+-    assert slashed_any
++    assert is_slashable_attestation_data(attester_slashing.data_1, attester_slashing.data_2)
++    assert is_valid_attester_slashing_signatures(state, attester_slashing)
++    validator = state.validators[attester_slashing.validator_index]
++    assert is_slashable_validator(validator, get_current_epoch(state))
++    slash_validator(state, attester_slashing.validator_index)
 ```
 
 </details>

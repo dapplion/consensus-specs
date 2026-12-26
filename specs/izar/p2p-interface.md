@@ -362,17 +362,6 @@ def validate_beacon_block_gossip(
         if len(attestation.signature) != get_set_bit_count(attestation.aggregation_bits):
             raise GossipReject("attestation has the wrong number of signatures")
 
-    # [New in Izar:EIP8558]
-    # [REJECT] Each attester slashing has one signature for each attesting index
-    for attester_slashing in block.body.attester_slashings:
-        attestation_1 = attester_slashing.attestation_1
-        attestation_2 = attester_slashing.attestation_2
-        for number, indexed_attestation in enumerate((attestation_1, attestation_2), start=1):
-            if len(indexed_attestation.signature) != len(indexed_attestation.attesting_indices):
-                raise GossipReject(
-                    f"attester slashing attestation {number} has the wrong number of signatures"
-                )
-
     # [IGNORE] The block's parent has been seen (via gossip or non-gossip sources)
     # (MAY be queued until parent is retrieved)
     if block.parent_root not in store.blocks:
@@ -476,15 +465,6 @@ def validate_beacon_block_gossip(
 +    for attestation in block.body.attestations:
 +        if len(attestation.signature) != get_set_bit_count(attestation.aggregation_bits):
 +            raise GossipReject("attestation has the wrong number of signatures")
-+
-+    for attester_slashing in block.body.attester_slashings:
-+        attestation_1 = attester_slashing.attestation_1
-+        attestation_2 = attester_slashing.attestation_2
-+        for number, indexed_attestation in enumerate((attestation_1, attestation_2), start=1):
-+            if len(indexed_attestation.signature) != len(indexed_attestation.attesting_indices):
-+                raise GossipReject(
-+                    f"attester slashing attestation {number} has the wrong number of signatures"
-+                )
 +
      if block.parent_root not in store.blocks:
          raise GossipIgnore("block's parent has not been seen")
@@ -670,10 +650,8 @@ def validate_proposer_slashing_gossip(
 
 *[Modified in Izar:EIP8530:EIP8558:EIP8560]*
 
-*Note*: Attester slashings are enabled again. The topic rejects an attester
-slashing with more than `MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK` signatures,
-which no block could include, see
-[Attester slashings](./validator.md#attester-slashings).
+*Note*: Attester slashings are enabled again. An attester slashing names one
+validator and has a fixed size.
 
 ```python
 def validate_attester_slashing_gossip(
@@ -692,78 +670,40 @@ def validate_attester_slashing_gossip(
         if is_future_epoch(store, IZAR_FORK_EPOCH, current_time_ms):
             raise GossipIgnore("attester slashings are disabled")
 
-    attestation_1 = attester_slashing.attestation_1
-    attestation_2 = attester_slashing.attestation_2
+    # [Modified in Izar:EIP8530:EIP8558]
+    validator_index = attester_slashing.validator_index
 
-    attesting_indices_1 = set(attestation_1.attesting_indices)
-    attesting_indices_2 = set(attestation_2.attesting_indices)
-    slashable_indices = attesting_indices_1.intersection(attesting_indices_2)
+    # [Modified in Izar:EIP8530:EIP8558]
+    # [IGNORE] The validator index has not yet been seen
+    if validator_index in seen.attester_slashing_indices:
+        raise GossipIgnore("attester slashing index already seen")
 
-    # [New in Izar:EIP8558]
-    # [REJECT] The attester slashing carries no more signatures than a block can
-    if (
-        len(attestation_1.attesting_indices) + len(attestation_2.attesting_indices)
-        > MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
-    ):
-        raise GossipReject("too many attester slashing signatures")
-
-    # [IGNORE] At least one index in the intersection has not yet been seen
-    new_indices = slashable_indices.difference(seen.attester_slashing_indices)
-    if len(new_indices) == 0:
-        raise GossipIgnore("all attester slashing indices already seen")
-
+    # [Modified in Izar:EIP8530:EIP8558]
     # [REJECT] The attestation data is slashable (double vote or surround vote)
-    if not is_slashable_attestation_data(attestation_1.data, attestation_2.data):
+    if not is_slashable_attestation_data(attester_slashing.data_1, attester_slashing.data_2):
         raise GossipReject("attestation data is not slashable")
 
     # [Modified in Izar:EIP8530]
     state = get_head_state(store)
 
-    # [REJECT] All validator indices in the first indexed attestation are valid
-    if any(index >= len(state.validators) for index in attestation_1.attesting_indices):
-        raise GossipReject("validator index out of range in indexed attestation 1")
+    # [Modified in Izar:EIP8530:EIP8558]
+    # [REJECT] The validator index is valid
+    if validator_index >= len(state.validators):
+        raise GossipReject("validator index out of range")
 
-    # [REJECT] All validator indices in the second indexed attestation are valid
-    if any(index >= len(state.validators) for index in attestation_2.attesting_indices):
-        raise GossipReject("validator index out of range in indexed attestation 2")
+    # [Modified in Izar:EIP8530:EIP8558]
+    # [REJECT] The validator is slashable
+    if not is_slashable_validator(state.validators[validator_index], get_current_epoch(state)):
+        raise GossipReject("validator is not slashable")
 
-    for number, indexed_attestation in enumerate((attestation_1, attestation_2), start=1):
-        indices = indexed_attestation.attesting_indices
+    # [Modified in Izar:EIP8530:EIP8558]
+    # [REJECT] Both votes have valid signatures
+    if not is_valid_attester_slashing_signatures(state, attester_slashing):
+        raise GossipReject("invalid attester slashing signature")
 
-        # [New in Izar:EIP8558]
-        # [REJECT] The indexed attestation has at least one index
-        if len(indices) == 0:
-            raise GossipReject(f"indexed attestation {number} has no indices")
-
-        # [New in Izar:EIP8558]
-        # [REJECT] The indexed attestation indices are sorted and unique
-        if list(indices) != sorted(set(indices)):
-            raise GossipReject(f"indexed attestation {number} indices are not sorted and unique")
-
-        # [New in Izar:EIP8558]
-        # [REJECT] The indexed attestation has one signature for each index
-        if len(indexed_attestation.signature) != len(indices):
-            raise GossipReject(f"indexed attestation {number} has the wrong number of signatures")
-
-    # [REJECT] At least one validator in the intersection is slashable
-    slashable_any = False
-    current_epoch = get_current_epoch(state)
-    for index in slashable_indices:
-        if is_slashable_validator(state.validators[index], current_epoch):
-            slashable_any = True
-            break
-    if not slashable_any:
-        raise GossipReject("no slashable validators in intersection")
-
-    # [Modified in Izar:EIP8558]
-    # [REJECT] Both indexed attestations have valid signatures
-    if not is_valid_indexed_attestation(state, attestation_1):
-        raise GossipReject("invalid indexed attestation 1")
-    if not is_valid_indexed_attestation(state, attestation_2):
-        raise GossipReject("invalid indexed attestation 2")
-
-    # Mark these indices as seen
-    seen.attester_slashing_indices.update(slashable_indices)
+    # [Modified in Izar:EIP8530:EIP8558]
+    # Mark this index as seen
+    seen.attester_slashing_indices.add(validator_index)
 ```
 
 <details>
@@ -785,67 +725,56 @@ def validate_attester_slashing_gossip(
 +        if is_future_epoch(store, IZAR_FORK_EPOCH, current_time_ms):
 +            raise GossipIgnore("attester slashings are disabled")
 
-     attestation_1 = attester_slashing.attestation_1
-     attestation_2 = attester_slashing.attestation_2
+-    attestation_1 = attester_slashing.attestation_1
+-    attestation_2 = attester_slashing.attestation_2
++    validator_index = attester_slashing.validator_index
 
-     attesting_indices_1 = set(attestation_1.attesting_indices)
-     attesting_indices_2 = set(attestation_2.attesting_indices)
-     slashable_indices = attesting_indices_1.intersection(attesting_indices_2)
+-    attesting_indices_1 = set(attestation_1.attesting_indices)
+-    attesting_indices_2 = set(attestation_2.attesting_indices)
+-    slashable_indices = attesting_indices_1.intersection(attesting_indices_2)
++    if validator_index in seen.attester_slashing_indices:
++        raise GossipIgnore("attester slashing index already seen")
 
-+    if (
-+        len(attestation_1.attesting_indices) + len(attestation_2.attesting_indices)
-+        > MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
-+    ):
-+        raise GossipReject("too many attester slashing signatures")
-+
-     new_indices = slashable_indices.difference(seen.attester_slashing_indices)
-     if len(new_indices) == 0:
-         raise GossipIgnore("all attester slashing indices already seen")
-
-     if not is_slashable_attestation_data(attestation_1.data, attestation_2.data):
+-    new_indices = slashable_indices.difference(seen.attester_slashing_indices)
+-    if len(new_indices) == 0:
+-        raise GossipIgnore("all attester slashing indices already seen")
+-
+-    if not is_slashable_attestation_data(attestation_1.data, attestation_2.data):
++    if not is_slashable_attestation_data(attester_slashing.data_1, attester_slashing.data_2):
          raise GossipReject("attestation data is not slashable")
 
 -    state = store.block_states[get_head(store).root]
 +    state = get_head_state(store)
 
-     if any(index >= len(state.validators) for index in attestation_1.attesting_indices):
-         raise GossipReject("validator index out of range in indexed attestation 1")
+-    if any(index >= len(state.validators) for index in attestation_1.attesting_indices):
+-        raise GossipReject("validator index out of range in indexed attestation 1")
++    if validator_index >= len(state.validators):
++        raise GossipReject("validator index out of range")
 
 -    if not is_valid_indexed_attestation(state, attestation_1):
 -        raise GossipReject("invalid indexed attestation 1")
--
-     if any(index >= len(state.validators) for index in attestation_2.attesting_indices):
-         raise GossipReject("validator index out of range in indexed attestation 2")
++    if not is_slashable_validator(state.validators[validator_index], get_current_epoch(state)):
++        raise GossipReject("validator is not slashable")
+
+-    if any(index >= len(state.validators) for index in attestation_2.attesting_indices):
+-        raise GossipReject("validator index out of range in indexed attestation 2")
++    if not is_valid_attester_slashing_signatures(state, attester_slashing):
++        raise GossipReject("invalid attester slashing signature")
 
 -    if not is_valid_indexed_attestation(state, attestation_2):
 -        raise GossipReject("invalid indexed attestation 2")
-+    for number, indexed_attestation in enumerate((attestation_1, attestation_2), start=1):
-+        indices = indexed_attestation.attesting_indices
-+
-+        if len(indices) == 0:
-+            raise GossipReject(f"indexed attestation {number} has no indices")
-+
-+        if list(indices) != sorted(set(indices)):
-+            raise GossipReject(f"indexed attestation {number} indices are not sorted and unique")
-+
-+        if len(indexed_attestation.signature) != len(indices):
-+            raise GossipReject(f"indexed attestation {number} has the wrong number of signatures")
-
-     slashable_any = False
-     current_epoch = get_current_epoch(state)
-     for index in slashable_indices:
-         if is_slashable_validator(state.validators[index], current_epoch):
-             slashable_any = True
-             break
-     if not slashable_any:
-         raise GossipReject("no slashable validators in intersection")
-
-+    if not is_valid_indexed_attestation(state, attestation_1):
-+        raise GossipReject("invalid indexed attestation 1")
-+    if not is_valid_indexed_attestation(state, attestation_2):
-+        raise GossipReject("invalid indexed attestation 2")
-+
-     seen.attester_slashing_indices.update(slashable_indices)
+-
+-    slashable_any = False
+-    current_epoch = get_current_epoch(state)
+-    for index in slashable_indices:
+-        if is_slashable_validator(state.validators[index], current_epoch):
+-            slashable_any = True
+-            break
+-    if not slashable_any:
+-        raise GossipReject("no slashable validators in intersection")
+-
+-    seen.attester_slashing_indices.update(slashable_indices)
++    seen.attester_slashing_indices.add(validator_index)
 ```
 
 </details>

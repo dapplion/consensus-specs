@@ -379,15 +379,16 @@ def get_attesters(spec, state, attestations):
 @spec_state_test
 def test_compute_block_attestations__signatures_left_by_attester_slashings(spec, state):
     """
-    The attestations take the signatures that the attester slashing of the
-    block leaves, in the order of the single attestations. A repeated single
+    The attestations take the signatures that the attester slashings of the
+    block leave, in the order of the single attestations. A repeated single
     attestation takes none of them.
     """
-    slashing_signatures = int(spec.MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK)
-    attester_slashing = get_valid_attester_slashing_by_indices(
-        spec, state, list(range(slashing_signatures // 2)), signed_1=True, signed_2=True
-    )
-    signatures_left = int(spec.MAX_ATTESTATION_SIGNATURES_PER_BLOCK) - slashing_signatures
+    slashing_count = int(spec.MAX_ATTESTER_SLASHINGS_IZAR)
+    attester_slashings = [
+        get_valid_attester_slashing_by_indices(spec, state, [index], signed_1=True, signed_2=True)
+        for index in range(slashing_count)
+    ]
+    signatures_left = int(spec.MAX_ATTESTATION_SIGNATURES_PER_BLOCK) - 2 * slashing_count
     next_slots(spec, state, 9)
     singles = []
     for slot in range(1, state.slot + 1):
@@ -396,7 +397,7 @@ def test_compute_block_attestations__signatures_left_by_attester_slashings(spec,
 
     proposal_state = get_proposal_state(spec, state, state.slot + 1)
     attestations = apply_block_with_single_attestations(
-        spec, state, proposal_state, [singles[0], *singles], [attester_slashing]
+        spec, state, proposal_state, [singles[0], *singles], attester_slashings
     )
 
     included = [

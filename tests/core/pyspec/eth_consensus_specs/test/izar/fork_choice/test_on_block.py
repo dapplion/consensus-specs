@@ -35,7 +35,7 @@ def test_on_block_accepts_attester_slashing(spec, state):
     signed_child = state_transition_and_sign_block(spec, child_state, child)
 
     yield from tick_and_add_block(spec, store, signed_child, test_steps)
-    assert store.equivocating_indices == set(attester_slashing.attestation_1.attesting_indices)
+    assert store.equivocating_indices == {attester_slashing.validator_index}
     check_head_against_root(spec, store, signed_child.message.hash_tree_root())
     output_head_check(spec, store, test_steps)
     yield "steps", test_steps

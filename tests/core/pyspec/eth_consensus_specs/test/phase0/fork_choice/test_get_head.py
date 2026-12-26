@@ -10,6 +10,9 @@ from eth_consensus_specs.test.helpers.attestations import (
     get_valid_attestation,
     next_epoch_with_attestations,
 )
+from eth_consensus_specs.test.helpers.attester_slashings import (
+    get_attester_slashings_from_indexed_attestations,
+)
 from eth_consensus_specs.test.helpers.block import (
     apply_empty_block,
     build_empty_block_for_next_slot,
@@ -441,8 +444,8 @@ def test_discard_equivocations_on_attester_slashing(spec, state):
 
     indexed_attestation = spec.get_indexed_attestation(state_1, attestation)
     indexed_attestation_eqv = spec.get_indexed_attestation(state_eqv, attestation_eqv)
-    attester_slashing = spec.AttesterSlashing(
-        attestation_1=indexed_attestation, attestation_2=indexed_attestation_eqv
+    attester_slashings = get_attester_slashings_from_indexed_attestations(
+        spec, indexed_attestation, indexed_attestation_eqv
     )
 
     # Build block that serves as head after discarding equivocations
@@ -477,7 +480,8 @@ def test_discard_equivocations_on_attester_slashing(spec, state):
 
     # Process attester_slashing
     # The head should revert to block_2
-    yield from add_attester_slashing(spec, store, attester_slashing, test_steps)
+    for attester_slashing in attester_slashings:
+        yield from add_attester_slashing(spec, store, attester_slashing, test_steps)
     check_head_against_root(spec, store, spec.hash_tree_root(block_2))
     output_head_check(spec, store, test_steps)
 

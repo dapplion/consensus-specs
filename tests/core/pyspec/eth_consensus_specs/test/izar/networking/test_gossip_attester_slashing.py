@@ -6,7 +6,7 @@ from eth_consensus_specs.test.context import (
 )
 from eth_consensus_specs.test.helpers.attester_slashings import (
     get_valid_attester_slashing,
-    get_valid_attester_slashing_by_indices,
+    sign_attester_slashing,
 )
 from eth_consensus_specs.test.helpers.gossip import (
     get_filename,
@@ -15,6 +15,7 @@ from eth_consensus_specs.test.helpers.gossip import (
     run_validate_gossip,
 )
 from eth_consensus_specs.test.helpers.izar.fork import advance_to_fork
+from eth_consensus_specs.test.helpers.signatures import get_invalid_signature
 
 
 def run_attester_slashing_gossip(spec, state, attester_slashings, time_offsets_ms=None):
@@ -66,62 +67,6 @@ def run_single_attester_slashing_gossip(spec, state, attester_slashing):
     return (*results[0], seen)
 
 
-def get_indexed_attestation(attester_slashing, number):
-    return (attester_slashing.attestation_1, attester_slashing.attestation_2)[number - 1]
-
-
-def set_indices(spec, indexed_attestation, indices):
-    indexed_attestation.attesting_indices = spec.AttestingIndices(data=indices)
-
-
-def get_indices(indexed_attestation):
-    indices = [int(index) for index in indexed_attestation.attesting_indices]
-    assert len(indices) >= 2
-    return indices
-
-
-def unsort_indices(spec, indexed_attestation):
-    set_indices(spec, indexed_attestation, get_indices(indexed_attestation)[::-1])
-
-
-def duplicate_first_index(spec, indexed_attestation):
-    indices = get_indices(indexed_attestation)
-    set_indices(spec, indexed_attestation, [indices[0], *indices])
-
-
-def append_out_of_range_index(spec, state, indexed_attestation):
-    indices = get_indices(indexed_attestation)
-    set_indices(spec, indexed_attestation, [*indices, len(state.validators)])
-
-
-def drop_last_signature(spec, indexed_attestation):
-    signatures = list(indexed_attestation.signature)
-    indexed_attestation.signature = spec.XMSSSignatures(data=signatures[:-1])
-
-
-def append_signature(spec, indexed_attestation):
-    signatures = list(indexed_attestation.signature)
-    indexed_attestation.signature = spec.XMSSSignatures(data=[*signatures, signatures[0]])
-
-
-def swap_signatures(attester_slashing):
-    """
-    Give each indexed attestation the signatures of the other, made over other
-    data, so that neither verifies.
-    """
-    signature_1 = attester_slashing.attestation_1.signature.copy()
-    attester_slashing.attestation_1.signature = attester_slashing.attestation_2.signature.copy()
-    attester_slashing.attestation_2.signature = signature_1
-
-
-def slash_intersection(state, attester_slashing):
-    indices = set(attester_slashing.attestation_1.attesting_indices).intersection(
-        attester_slashing.attestation_2.attesting_indices
-    )
-    for index in indices:
-        state.validators[index].slashed = True
-
-
 def get_signed_attester_slashing(spec, state):
     return get_valid_attester_slashing(spec, state, signed_1=True, signed_2=True)
 
@@ -140,8 +85,8 @@ def run_reject(spec, state, attester_slashing, expected_reason):
 @always_bls
 def test_gossip_attester_slashing__valid(spec, state):
     """
-    Test that a valid attester slashing, with one signature for each index of
-    each indexed attestation, passes gossip validation.
+    Test that a valid attester slashing passes gossip validation and marks its
+    validator as seen.
     """
     attester_slashing = get_signed_attester_slashing(spec, state)
 
@@ -150,22 +95,47 @@ def test_gossip_attester_slashing__valid(spec, state):
     )
     assert result == "valid"
     assert reason is None
-    assert seen.attester_slashing_indices == set(attester_slashing.attestation_1.attesting_indices)
+    assert seen.attester_slashing_indices == {attester_slashing.validator_index}
 
 
 @with_izar_and_later
 @spec_state_test
 def test_gossip_attester_slashing__ignore_already_seen(spec, state):
     """
-    Test that an attester slashing whose slashable indices were all seen is
-    ignored.
+    Test that a second attester slashing of a seen validator is ignored, even
+    with other votes.
     """
     attester_slashing = get_signed_attester_slashing(spec, state)
+    other_attester_slashing = attester_slashing.copy()
+    other_attester_slashing.data_2.target.root = b"\x02" * 32
+    sign_attester_slashing(spec, state, other_attester_slashing)
 
     results, _ = yield from run_attester_slashing_gossip(
-        spec, state, [attester_slashing, attester_slashing]
+        spec, state, [attester_slashing, other_attester_slashing]
     )
-    assert results == [("valid", None), ("ignore", "all attester slashing indices already seen")]
+    assert results == [("valid", None), ("ignore", "attester slashing index already seen")]
+
+
+@with_izar_and_later
+@spec_state_test
+def test_gossip_attester_slashing__valid_other_validator_after_seen(spec, state):
+    """
+    Test that an attester slashing of another validator is valid after one of
+    a seen validator.
+    """
+    attester_slashing = get_signed_attester_slashing(spec, state)
+    other_attester_slashing = attester_slashing.copy()
+    other_attester_slashing.validator_index = attester_slashing.validator_index + 1
+    sign_attester_slashing(spec, state, other_attester_slashing)
+
+    results, seen = yield from run_attester_slashing_gossip(
+        spec, state, [attester_slashing, other_attester_slashing]
+    )
+    assert results == [("valid", None), ("valid", None)]
+    assert seen.attester_slashing_indices == {
+        attester_slashing.validator_index,
+        other_attester_slashing.validator_index,
+    }
 
 
 @with_izar_and_later
@@ -194,203 +164,54 @@ def test_gossip_attester_slashing__ignore_before_upgrade(spec, state):
 
 @with_izar_and_later
 @spec_state_test
-def test_gossip_attester_slashing__reject_too_many_signatures(spec, state):
+def test_gossip_attester_slashing__reject_same_data(spec, state):
     """
-    Test that an attester slashing with one signature more than a block can
-    carry is rejected, before its indices are compared with those already seen.
+    Test that an attester slashing with the same data twice is rejected.
     """
-    limit = int(spec.MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK)
-    indices_1 = list(range(limit // 2 + 1))
-    indices_2 = list(range(limit - limit // 2))
-    assert len(indices_1) + len(indices_2) == limit + 1
-    assert len(indices_1) <= len(state.validators)
-    attester_slashing = get_valid_attester_slashing_by_indices(spec, state, indices_1, indices_2)
-
-    yield from run_reject(spec, state, attester_slashing, "too many attester slashing signatures")
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__ignore_empty_attesting_indices_1(spec, state):
-    """
-    Test that an attester slashing whose first indexed attestation has no
-    indices is ignored: its intersection is empty, so no index is new.
-    """
-    attester_slashing = get_signed_attester_slashing(spec, state)
-    set_indices(spec, attester_slashing.attestation_1, [])
-    attester_slashing.attestation_1.signature = spec.XMSSSignatures()
-
-    result, reason, _ = yield from run_single_attester_slashing_gossip(
-        spec, state, attester_slashing
-    )
-    assert result == "ignore"
-    assert reason == "all attester slashing indices already seen"
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_not_slashable_data(spec, state):
-    """
-    Test that an attester slashing whose two attestations have the same data is
-    rejected.
-    """
-    attester_slashing = get_signed_attester_slashing(spec, state)
-    attester_slashing.attestation_2.data = attester_slashing.attestation_1.data.copy()
+    attester_slashing = get_valid_attester_slashing(spec, state)
+    attester_slashing.data_2 = attester_slashing.data_1.copy()
+    sign_attester_slashing(spec, state, attester_slashing)
 
     yield from run_reject(spec, state, attester_slashing, "attestation data is not slashable")
 
 
 @with_izar_and_later
 @spec_state_test
-def test_gossip_attester_slashing__reject_index_out_of_range_1(spec, state):
+def test_gossip_attester_slashing__reject_not_slashable_data(spec, state):
     """
-    Test that attestation_1 with an index past the registry is rejected.
+    Test that an attester slashing whose votes are neither a double vote nor
+    a surround vote is rejected.
+    """
+    attester_slashing = get_valid_attester_slashing(spec, state)
+    attester_slashing.data_1.target.epoch += 1
+    sign_attester_slashing(spec, state, attester_slashing)
+
+    yield from run_reject(spec, state, attester_slashing, "attestation data is not slashable")
+
+
+@with_izar_and_later
+@spec_state_test
+def test_gossip_attester_slashing__reject_index_out_of_range(spec, state):
+    """
+    Test that an attester slashing that names no validator is rejected.
     """
     attester_slashing = get_signed_attester_slashing(spec, state)
-    append_out_of_range_index(spec, state, attester_slashing.attestation_1)
+    attester_slashing.validator_index = len(state.validators)
 
-    yield from run_reject(
-        spec, state, attester_slashing, "validator index out of range in indexed attestation 1"
-    )
+    yield from run_reject(spec, state, attester_slashing, "validator index out of range")
 
 
 @with_izar_and_later
 @spec_state_test
-def test_gossip_attester_slashing__reject_index_out_of_range_2(spec, state):
+def test_gossip_attester_slashing__reject_validator_not_slashable(spec, state):
     """
-    Test that attestation_2 with an index past the registry is rejected.
+    Test that an attester slashing of an already slashed validator is
+    rejected.
     """
     attester_slashing = get_signed_attester_slashing(spec, state)
-    append_out_of_range_index(spec, state, attester_slashing.attestation_2)
+    state.validators[attester_slashing.validator_index].slashed = True
 
-    yield from run_reject(
-        spec, state, attester_slashing, "validator index out of range in indexed attestation 2"
-    )
-
-
-def run_reject_unsorted_indices(spec, state, number):
-    attester_slashing = get_signed_attester_slashing(spec, state)
-    unsort_indices(spec, get_indexed_attestation(attester_slashing, number))
-
-    yield from run_reject(
-        spec,
-        state,
-        attester_slashing,
-        f"indexed attestation {number} indices are not sorted and unique",
-    )
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_unsorted_indices_1(spec, state):
-    """
-    Test that attestation_1 with unsorted indices is rejected.
-    """
-    yield from run_reject_unsorted_indices(spec, state, 1)
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_unsorted_indices_2(spec, state):
-    """
-    Test that attestation_2 with unsorted indices is rejected.
-    """
-    yield from run_reject_unsorted_indices(spec, state, 2)
-
-
-def run_reject_duplicate_index(spec, state, number):
-    attester_slashing = get_signed_attester_slashing(spec, state)
-    indexed_attestation = get_indexed_attestation(attester_slashing, number)
-    duplicate_first_index(spec, indexed_attestation)
-    append_signature(spec, indexed_attestation)
-
-    yield from run_reject(
-        spec,
-        state,
-        attester_slashing,
-        f"indexed attestation {number} indices are not sorted and unique",
-    )
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_duplicate_index_1(spec, state):
-    """
-    Test that attestation_1 with a duplicate index, and a signature for each
-    of its indices, is rejected.
-    """
-    yield from run_reject_duplicate_index(spec, state, 1)
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_duplicate_index_2(spec, state):
-    """
-    Test that attestation_2 with a duplicate index, and a signature for each
-    of its indices, is rejected.
-    """
-    yield from run_reject_duplicate_index(spec, state, 2)
-
-
-def run_reject_wrong_signature_count(spec, state, number, change_signatures):
-    attester_slashing = get_signed_attester_slashing(spec, state)
-    change_signatures(spec, get_indexed_attestation(attester_slashing, number))
-
-    yield from run_reject(
-        spec,
-        state,
-        attester_slashing,
-        f"indexed attestation {number} has the wrong number of signatures",
-    )
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_one_signature_short_1(spec, state):
-    """
-    Test that attestation_1 with one signature fewer than indices is rejected.
-    """
-    yield from run_reject_wrong_signature_count(spec, state, 1, drop_last_signature)
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_one_signature_short_2(spec, state):
-    """
-    Test that attestation_2 with one signature fewer than indices is rejected.
-    """
-    yield from run_reject_wrong_signature_count(spec, state, 2, drop_last_signature)
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_one_signature_extra_1(spec, state):
-    """
-    Test that attestation_1 with one signature more than indices is rejected.
-    """
-    yield from run_reject_wrong_signature_count(spec, state, 1, append_signature)
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_one_signature_extra_2(spec, state):
-    """
-    Test that attestation_2 with one signature more than indices is rejected.
-    """
-    yield from run_reject_wrong_signature_count(spec, state, 2, append_signature)
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_no_slashable_validators(spec, state):
-    """
-    Test that an attester slashing whose intersection holds only slashed
-    validators is rejected.
-    """
-    attester_slashing = get_signed_attester_slashing(spec, state)
-    slash_intersection(state, attester_slashing)
-
-    yield from run_reject(spec, state, attester_slashing, "no slashable validators in intersection")
+    yield from run_reject(spec, state, attester_slashing, "validator is not slashable")
 
 
 @with_izar_and_later
@@ -398,12 +219,13 @@ def test_gossip_attester_slashing__reject_no_slashable_validators(spec, state):
 @always_bls
 def test_gossip_attester_slashing__reject_invalid_signature_1(spec, state):
     """
-    Test that attestation_1 with a signature that does not verify is rejected.
+    Test that an attester slashing with an invalid first signature is
+    rejected.
     """
     attester_slashing = get_signed_attester_slashing(spec, state)
-    attester_slashing.attestation_1.signature = attester_slashing.attestation_2.signature.copy()
+    attester_slashing.signature_1 = get_invalid_signature(spec)
 
-    yield from run_reject(spec, state, attester_slashing, "invalid indexed attestation 1")
+    yield from run_reject(spec, state, attester_slashing, "invalid attester slashing signature")
 
 
 @with_izar_and_later
@@ -411,105 +233,44 @@ def test_gossip_attester_slashing__reject_invalid_signature_1(spec, state):
 @always_bls
 def test_gossip_attester_slashing__reject_invalid_signature_2(spec, state):
     """
-    Test that attestation_2 with a signature that does not verify is rejected.
+    Test that an attester slashing with an invalid second signature is
+    rejected.
     """
     attester_slashing = get_signed_attester_slashing(spec, state)
-    attester_slashing.attestation_2.signature = attester_slashing.attestation_1.signature.copy()
+    attester_slashing.signature_2 = get_invalid_signature(spec)
 
-    yield from run_reject(spec, state, attester_slashing, "invalid indexed attestation 2")
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_index_out_of_range_2_before_unsorted_indices_1(
-    spec, state
-):
-    """
-    Test that both index range checks run before the index order checks.
-    Attestation_1 has unsorted indices and attestation_2 has an index past the
-    registry.
-    """
-    attester_slashing = get_signed_attester_slashing(spec, state)
-    unsort_indices(spec, attester_slashing.attestation_1)
-    append_out_of_range_index(spec, state, attester_slashing.attestation_2)
-
-    yield from run_reject(
-        spec, state, attester_slashing, "validator index out of range in indexed attestation 2"
-    )
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_attester_slashing__reject_wrong_signature_count_1_before_unsorted_indices_2(
-    spec, state
-):
-    """
-    Test that the index and signature count checks of attestation_1 run before
-    those of attestation_2. Attestation_1 is one signature short and
-    attestation_2 has unsorted indices.
-    """
-    attester_slashing = get_signed_attester_slashing(spec, state)
-    drop_last_signature(spec, attester_slashing.attestation_1)
-    unsort_indices(spec, attester_slashing.attestation_2)
-
-    yield from run_reject(
-        spec,
-        state,
-        attester_slashing,
-        "indexed attestation 1 has the wrong number of signatures",
-    )
+    yield from run_reject(spec, state, attester_slashing, "invalid attester slashing signature")
 
 
 @with_izar_and_later
 @spec_state_test
 @always_bls
-def test_gossip_attester_slashing__reject_unsorted_indices_2_before_invalid_signature_1(
-    spec, state
-):
+def test_gossip_attester_slashing__reject_signatures_of_another_validator(spec, state):
     """
-    Test that the index checks run before the signatures are verified.
-    Attestation_1 has a signature that does not verify and attestation_2 has
-    unsorted indices.
+    Test that an attester slashing signed by another validator than the one
+    it names is rejected.
     """
-    attester_slashing = get_signed_attester_slashing(spec, state)
-    attester_slashing.attestation_1.signature = attester_slashing.attestation_2.signature.copy()
-    unsort_indices(spec, attester_slashing.attestation_2)
+    attester_slashing = get_valid_attester_slashing(spec, state)
+    validator_index = attester_slashing.validator_index
+    attester_slashing.validator_index = validator_index + 1
+    sign_attester_slashing(spec, state, attester_slashing)
+    attester_slashing.validator_index = validator_index
 
-    yield from run_reject(
-        spec,
-        state,
-        attester_slashing,
-        "indexed attestation 2 indices are not sorted and unique",
-    )
+    yield from run_reject(spec, state, attester_slashing, "invalid attester slashing signature")
 
 
 @with_izar_and_later
 @spec_state_test
 @always_bls
-def test_gossip_attester_slashing__reject_no_slashable_validators_before_invalid_signature(
+def test_gossip_attester_slashing__reject_validator_not_slashable_before_invalid_signature(
     spec, state
 ):
     """
-    Test that the slashable validator check runs before the signatures are
-    verified. Every validator in the intersection is slashed and neither
-    attestation has a signature that verifies.
+    Test that an attester slashing of an already slashed validator with an
+    invalid signature is rejected for the validator, which is checked first.
     """
     attester_slashing = get_signed_attester_slashing(spec, state)
-    swap_signatures(attester_slashing)
-    slash_intersection(state, attester_slashing)
+    attester_slashing.signature_1 = get_invalid_signature(spec)
+    state.validators[attester_slashing.validator_index].slashed = True
 
-    yield from run_reject(spec, state, attester_slashing, "no slashable validators in intersection")
-
-
-@with_izar_and_later
-@spec_state_test
-@always_bls
-def test_gossip_attester_slashing__reject_invalid_signature_1_before_2(spec, state):
-    """
-    Test that the signatures of attestation_1 are verified before those of
-    attestation_2. Neither attestation has a signature that verifies.
-    """
-    attester_slashing = get_signed_attester_slashing(spec, state)
-    swap_signatures(attester_slashing)
-
-    yield from run_reject(spec, state, attester_slashing, "invalid indexed attestation 1")
+    yield from run_reject(spec, state, attester_slashing, "validator is not slashable")

@@ -220,10 +220,11 @@ def test_head_weak_despite_orbit_equivocations(spec, state):
     output_head_check(spec, store, test_steps)
 
     for equivocators, head_root in ((orbit_members, sibling_root), (core_members, block_root)):
-        attester_slashing = get_valid_attester_slashing_by_indices(
-            spec, parent_state, sorted(equivocators), signed_1=True, signed_2=True
-        )
-        yield from add_attester_slashing(spec, store, attester_slashing, test_steps)
+        for equivocator in sorted(equivocators):
+            attester_slashing = get_valid_attester_slashing_by_indices(
+                spec, parent_state, [equivocator], signed_1=True, signed_2=True
+            )
+            yield from add_attester_slashing(spec, store, attester_slashing, test_steps)
         check_head_against_root(spec, store, head_root)
         output_head_check(spec, store, test_steps)
 

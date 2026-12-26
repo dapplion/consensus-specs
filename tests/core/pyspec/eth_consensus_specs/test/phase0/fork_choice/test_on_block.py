@@ -14,6 +14,9 @@ from eth_consensus_specs.test.helpers.attestations import (
     next_epoch_with_attestations,
     next_slots_with_attestations,
 )
+from eth_consensus_specs.test.helpers.attester_slashings import (
+    get_attester_slashings_from_indexed_attestations,
+)
 from eth_consensus_specs.test.helpers.block import (
     apply_empty_block,
     build_empty_block,
@@ -1616,8 +1619,8 @@ def test_on_block_with_attester_slashing(spec, state):
 
     indexed_attestation = spec.get_indexed_attestation(state_1, attestation)
     indexed_attestation_eqv = spec.get_indexed_attestation(state_eqv, attestation_eqv)
-    attester_slashing = spec.AttesterSlashing(
-        attestation_1=indexed_attestation, attestation_2=indexed_attestation_eqv
+    attester_slashings = get_attester_slashings_from_indexed_attestations(
+        spec, indexed_attestation, indexed_attestation_eqv
     )
 
     # Build block_2, a sibling of block_1 that wins a tie
@@ -1634,7 +1637,7 @@ def test_on_block_with_attester_slashing(spec, state):
 
     # Build block_3 on block_2, with the attester slashing
     block_3 = build_empty_block_for_next_slot(spec, block_2_state)
-    block_3.body.attester_slashings.append(attester_slashing)
+    block_3.body.attester_slashings = spec.AttesterSlashings(data=attester_slashings)
     signed_block_3 = state_transition_and_sign_block(spec, block_2_state, block_3)
 
     # Tick past all blocks so that none of them is boosted

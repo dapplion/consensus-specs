@@ -11,9 +11,9 @@ from eth_consensus_specs.test.context import (
 )
 from eth_consensus_specs.test.helpers.attestations import (
     get_valid_attestation,
-    sign_indexed_attestation,
     state_transition_with_full_block,
 )
+from eth_consensus_specs.test.helpers.attester_slashings import sign_attester_slashing
 from eth_consensus_specs.test.helpers.block import build_empty_block
 from eth_consensus_specs.test.helpers.constants import HEZE, IZAR, MINIMAL
 from eth_consensus_specs.test.helpers.fork_choice import (
@@ -229,12 +229,8 @@ def test_on_attester_slashing_with_pre_upgrade_justified_checkpoint(spec, phases
         source=store.justified_checkpoint,
         target=post_spec.Checkpoint(epoch=FORK_EPOCH, root=root),
     )
-    slashing = post_spec.AttesterSlashing(
-        attestation_1=post_spec.IndexedAttestation(attesting_indices=[culprit], data=data_1),
-        attestation_2=post_spec.IndexedAttestation(attesting_indices=[culprit], data=data_2),
-    )
-    sign_indexed_attestation(post_spec, upgraded, slashing.attestation_1)
-    sign_indexed_attestation(post_spec, upgraded, slashing.attestation_2)
+    slashing = post_spec.AttesterSlashing(validator_index=culprit, data_1=data_1, data_2=data_2)
+    sign_attester_slashing(post_spec, upgraded, slashing)
     post_spec.on_attester_slashing(store, slashing)
     assert store.equivocating_indices == {culprit}
 

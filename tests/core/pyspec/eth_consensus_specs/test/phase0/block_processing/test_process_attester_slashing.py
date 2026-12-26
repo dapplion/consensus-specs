@@ -9,16 +9,19 @@ from eth_consensus_specs.test.context import (
     spec_state_test,
     spec_test,
     with_all_phases,
+    with_all_phases_from_to,
     with_custom_state,
 )
 from eth_consensus_specs.test.helpers.attestations import sign_indexed_attestation
 from eth_consensus_specs.test.helpers.attester_slashings import (
     get_attestation_1_data,
     get_attestation_2_data,
+    get_attester_slashing_participants,
     get_indexed_attestation_participants,
     get_valid_attester_slashing,
     get_valid_attester_slashing_by_indices,
 )
+from eth_consensus_specs.test.helpers.constants import IZAR, PHASE0
 from eth_consensus_specs.test.helpers.proposer_slashings import (
     get_min_slashing_penalty_quotient,
     get_whistleblower_reward_quotient,
@@ -49,7 +52,7 @@ def run_attester_slashing_processing(spec, state, attester_slashing, valid=True)
         yield "post", None
         return
 
-    slashed_indices = get_indexed_attestation_participants(spec, attester_slashing.attestation_1)
+    slashed_indices = get_attester_slashing_participants(spec, attester_slashing)
 
     proposer_index = spec.get_beacon_proposer_index(state)
     pre_proposer_balance = get_balance(spec, state, proposer_index)
@@ -119,7 +122,7 @@ def test_basic_double(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 def test_basic_surround(spec, state):
     next_epoch_via_block(spec, state)
@@ -143,7 +146,7 @@ def test_basic_surround(spec, state):
 @always_bls
 def test_already_exited_recent(spec, state):
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=True, signed_2=True)
-    slashed_indices = get_indexed_attestation_participants(spec, attester_slashing.attestation_1)
+    slashed_indices = get_attester_slashing_participants(spec, attester_slashing)
     for index in slashed_indices:
         spec.initiate_validator_exit(state, index)
 
@@ -232,7 +235,7 @@ def test_with_effective_balance_disparity(spec, state):
 @always_bls
 def test_already_exited_long_ago(spec, state):
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=True, signed_2=True)
-    slashed_indices = get_indexed_attestation_participants(spec, attester_slashing.attestation_1)
+    slashed_indices = get_attester_slashing_participants(spec, attester_slashing)
     for index in slashed_indices:
         spec.initiate_validator_exit(state, index)
         state.validators[index].withdrawable_epoch = spec.get_current_epoch(state) + 2
@@ -240,7 +243,7 @@ def test_already_exited_long_ago(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_incorrect_sig_1(spec, state):
@@ -248,7 +251,7 @@ def test_invalid_incorrect_sig_1(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_incorrect_sig_2(spec, state):
@@ -256,7 +259,7 @@ def test_invalid_incorrect_sig_2(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_incorrect_sig_1_and_2(spec, state):
@@ -264,7 +267,7 @@ def test_invalid_incorrect_sig_1_and_2(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 def test_invalid_same_data(spec, state):
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=False, signed_2=True)
@@ -277,7 +280,7 @@ def test_invalid_same_data(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 def test_invalid_no_double_or_surround(spec, state):
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=False, signed_2=True)
@@ -296,27 +299,27 @@ def test_invalid_participants_already_slashed(spec, state):
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=True, signed_2=True)
 
     # set all indices to slashed
-    validator_indices = get_indexed_attestation_participants(spec, attester_slashing.attestation_1)
+    validator_indices = get_attester_slashing_participants(spec, attester_slashing)
     for index in validator_indices:
         state.validators[index].slashed = True
 
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att1_high_index(spec, state):
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=True, signed_2=True)
 
-    indices = get_indexed_attestation_participants(spec, attester_slashing.attestation_1)
+    indices = get_attester_slashing_participants(spec, attester_slashing)
     indices.append(spec.ValidatorIndex(len(state.validators)))  # off by 1
     attester_slashing.attestation_1.attesting_indices = spec.AttestingIndices(data=indices)
 
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att2_high_index(spec, state):
@@ -329,7 +332,7 @@ def test_invalid_att2_high_index(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att1_empty_indices(spec, state):
@@ -341,7 +344,7 @@ def test_invalid_att1_empty_indices(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att2_empty_indices(spec, state):
@@ -353,7 +356,7 @@ def test_invalid_att2_empty_indices(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_all_empty_indices(spec, state):
@@ -368,13 +371,13 @@ def test_invalid_all_empty_indices(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att1_bad_extra_index(spec, state):
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=True, signed_2=True)
 
-    indices = get_indexed_attestation_participants(spec, attester_slashing.attestation_1)
+    indices = get_attester_slashing_participants(spec, attester_slashing)
     options = list(set(range(len(state.validators))) - set(indices))
     indices.append(options[len(options) // 2])  # add random index, not previously in attestation.
     attester_slashing.attestation_1.attesting_indices = spec.AttestingIndices(data=sorted(indices))
@@ -384,7 +387,7 @@ def test_invalid_att1_bad_extra_index(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att1_bad_replaced_index(spec, state):
@@ -402,7 +405,7 @@ def test_invalid_att1_bad_replaced_index(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att2_bad_extra_index(spec, state):
@@ -418,7 +421,7 @@ def test_invalid_att2_bad_extra_index(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att2_bad_replaced_index(spec, state):
@@ -436,7 +439,7 @@ def test_invalid_att2_bad_replaced_index(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att1_duplicate_index_normal_signed(spec, state):
@@ -456,7 +459,7 @@ def test_invalid_att1_duplicate_index_normal_signed(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att2_duplicate_index_normal_signed(spec, state):
@@ -476,7 +479,7 @@ def test_invalid_att2_duplicate_index_normal_signed(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att1_duplicate_index_double_signed(spec, state):
@@ -493,7 +496,7 @@ def test_invalid_att1_duplicate_index_double_signed(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
 def test_invalid_att2_duplicate_index_double_signed(spec, state):
@@ -510,7 +513,7 @@ def test_invalid_att2_duplicate_index_double_signed(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 def test_invalid_unsorted_att_1(spec, state):
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=False, signed_2=True)
@@ -523,7 +526,7 @@ def test_invalid_unsorted_att_1(spec, state):
     yield from run_attester_slashing_processing(spec, state, attester_slashing, valid=False)
 
 
-@with_all_phases
+@with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 def test_invalid_unsorted_att_2(spec, state):
     attester_slashing = get_valid_attester_slashing(spec, state, signed_1=True, signed_2=False)

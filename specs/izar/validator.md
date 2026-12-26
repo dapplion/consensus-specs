@@ -351,16 +351,9 @@ proposer's VRF proof for `block.slot`.
 
 Attester slashings are enabled again, so proposers MAY include them in blocks.
 
-Each attesting index of an attester slashing carries its own signature, so any
-subset of the indices that both attestations share is itself a valid attester
-slashing. A validator that builds or includes an attester slashing keeps only
-the shared indices, and splits them into attester slashings of at most
-`MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK // 2` indices each.
-
 The proposer includes attester slashings first, up to
-`MAX_ATTESTER_SLASHINGS_IZAR` of them with at most
-`MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK` signatures in all, and the
-attestations get the signatures left, see `compute_block_attestations`.
+`MAX_ATTESTER_SLASHINGS_IZAR` of them, and the attestations get the signatures
+left, see `compute_block_attestations`.
 
 ##### Attestations
 
@@ -513,12 +506,7 @@ def compute_block_attestations(
     the first single attestation with each data, within the signatures that
     ``attester_slashings``, the block's attester slashings, leave.
     """
-    slashing_signature_count = sum(
-        len(attester_slashing.attestation_1.attesting_indices)
-        + len(attester_slashing.attestation_2.attesting_indices)
-        for attester_slashing in attester_slashings
-    )
-    signature_budget = MAX_ATTESTATION_SIGNATURES_PER_BLOCK - slashing_signature_count
+    signature_budget = MAX_ATTESTATION_SIGNATURES_PER_BLOCK - 2 * len(attester_slashings)
     attestations = []
     for group in group_single_attestations(state, single_attestations, signature_budget):
         attestations.append(compute_attestation_from_group(state, group))
